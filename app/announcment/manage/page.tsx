@@ -1,60 +1,141 @@
 
-import {redirect} from 'next/navigation';
-import {portalRole} from '@/lib/admin';
-import {db} from '@/lib/festival';
-import type {Festival} from '@/lib/model';
+"use client";
 
-export const dynamic = 'force-dynamic';
+import { useEffect, useState } from "react";
 
-export default async function AnnouncementManage() {
-  const role = await portalRole();
+type EventItem = {
+  id: string;
+  name: string;
+  zone: string;
+  resultNumber?: string;
+  announcementStatus: string;
+  announcementResults: {
+    team: string;
+    [key: string]: unknown;
+  }[];
+};
 
-  if (role !== 'announcement' && role !== 'admin') {
-    redirect('/announcment');
+export default function AnnouncementManage() {
+  const [events, setEvents] = useState<EventItem[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState("");
+
+  async function loadEvents() {
+    try {
+      const res = await fetch("/api/festival?admin=1", {
+        cache: "no-store",
+      });
+
+      const json = await res.json();
+
+      if (!res.ok) {
+        throw new Error(json.error || "Could not load announcements");
+      }
+
+      setEvents(json.data.events || []);
+      setRevision(json.revision);
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Loading failed"
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
-  const row = await db().prepare(
-    'SELECT data, revision FROM festival WHERE id = ?'
-  ).bind('main').first<{data:string,revision:number}>();
+  useEffect(() => {
+    void loadEvents();
+  }, []);
 
-  if (!row) {
-    return <main className="container page"><h1>Festival data unavailable</h1></main>;
+  async function markAnnounced(eventId: string) {
+    if (busy) return;
+
+    setBusy(eventId);
+    setMessage("");
+
+    try {
+      const res = await fetch("/api/festival", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "announce",
+          eventId,
+        }),
+      });
+
+      const json = await res.json();
+
+      if (!res.ok) {
+        throw new Error(json.error || "Could not announce result");
+      }
+
+      setMessage("Result successfully announced!");
+      await loadEvents();
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Something went wrong"
+      );
+    } finally {
+      setBusy("");
+    }
   }
-
-  const data = JSON.parse(row.data) as Festival;
-
-  const pending = data.events.filter(
-    e => e.announcementStatus === 'pending' ||
-         e.announcementStatus === 'direct'
-  );
 
   return (
     <main className="container page">
-      <h1>Announcements Portal</h1>
-      <p>Manage pending festival results.</p>
+      <section className="card">
+        <h1>Announcements Portal</h1>
+        <p>Manage results waiting for announcement.</p>
 
-      {pending.length === 0 && (
-        <p>No results waiting for announcement.</p>
-      )}
+        {message && <p>{message}</p>}
 
-      {pending.map(event => (
-        <section className="card" key={event.id}>
-          <h2>{event.name}</h2>
-          <p>Category: {event.category}</p>
-          <p>Status: {event.announcementStatus}</p>
-          <a
-            href={'/results/' + event.id}
-            target="_blank"
-            rel="noreferrer"
-          >
-            View results
-          </a>
-        </section>
-      ))}
+        {loading ? (
+          <p>Loading announcements...</p>
+        ) : events.length === 0 ? (
+          <p>No results are waiting for announcement.</p>
+        ) : (
+          <div className="table-box">
+            <table>
+              <thead>
+                <tr>
+                  <th>Event</th>
+                  <th>Category</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
 
-      <form action="/api/admin/logout" method="post">
-        <button className="btn outline">Sign out</button>
-      </form>
+              <tbody>
+                {events.map((event) => (
+                  <tr key={event.id}>
+                    <td>{event.name}</td>
+                    <td>{event.zone}</td>
+                    <td>
+                      {event.announcementStatus === "pending"
+                        ? "Waiting"
+                        : "Directly published"}
+                    </td>
+                    <td>
+                      <button
+                        className="btn small"
+                        disabled={busy !== ""}
+                        onClick={() => markAnnounced(event.id)}
+                      >
+                        {busy === event.id
+                          ? "Please wait..."
+                          : "Mark Announced"}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </main>
   );
 }
