@@ -417,7 +417,11 @@ export default function HomeEditor({
             {label}
             <textarea
               rows={2}
-              value={data.settings[key as keyof Festival["settings"]]}
+          
+value={String(
+  data.settings[key as keyof Festival["settings"]] ?? ""
+)}
+
               onChange={(e) =>
                 change((d) => ({
                   ...d,
