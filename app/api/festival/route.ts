@@ -13,24 +13,16 @@ const reply = (d: unknown, status = 200) =>
 
 export async function GET(req: Request) {
   try {
-    const params = new URL(req.url).searchParams;
-    const admin = params.get("admin") === "1";
-    const announcements = params.get("announcements") === "1";
-
+    const admin = new URL(req.url).searchParams.get("admin") === "1";
     const role = await portalRole();
-    const adminUser = await isAdmin();
 
-    if (admin && !adminUser) {
-      return reply({ error: "Admin access required" }, 403);
+    if (admin && role !== "admin" && role !== "announcement") {
+      return reply({ error: "Access required" }, 403);
     }
 
-    if (announcements) {
-      if (!adminUser && role !== "announcement") {
-        return reply({ error: "Announcement access required" }, 403);
-      }
+    const s = await loadFestival();
 
-      const s = await loadFestival();
-
+    if (admin && role === "announcement") {
       const events = s.data.events
         .filter(
           (e) =>
@@ -41,8 +33,9 @@ export async function GET(req: Request) {
           id: e.id,
           name: e.name,
           zone: e.zone,
+          resultNumber: e.resultNumber,
           announcementStatus: e.announcementStatus,
-          resultCount: e.announcementResults.length,
+          announcementResults: e.announcementResults,
         }));
 
       return reply({
@@ -50,8 +43,6 @@ export async function GET(req: Request) {
         data: { events },
       });
     }
-
-    const s = await loadFestival();
 
     return reply({
       ...s,
@@ -68,6 +59,12 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    const role = await portalRole();
+
+    if (role !== "admin" && role !== "announcement") {
+      return reply({ error: "Access required" }, 403);
+    }
+
     if (req.headers.get("origin") !== new URL(req.url).origin) {
       return reply({ error: "Invalid request origin" }, 403);
     }
@@ -83,37 +80,18 @@ export async function POST(req: Request) {
     }
 
     const input = JSON.parse(body);
-    const role = await portalRole();
-    const adminUser = await isAdmin();
 
-    // ANNOUNCEMENT ROLE: only Mark Announced is permitted.
-    // The server uses stored data, never client-supplied event data.
-    if (role === "announcement" && !adminUser) {
-      if (input.action !== "announce") {
+    // Announcement portal: only Mark Announced is permitted.
+    // Never accept client-supplied festival data for this role.
+    if (role === "announcement") {
+      if (input.action !== "announce" || typeof input.eventId !== "string") {
         return reply(
-          { error: "Announcement users can only mark results as announced." },
+          { error: "Announcement access allows only Mark Announced." },
           403
         );
       }
 
-      if (
-        typeof input.eventId !== "string" ||
-        !input.eventId ||
-        !Number.isInteger(input.revision) ||
-        input.revision < 0
-      ) {
-        return reply({ error: "Invalid announcement request" }, 400);
-      }
-
       const current = await loadFestival();
-
-      if (current.revision !== input.revision) {
-        return reply(
-          { error: "Another change was saved. Reload before trying again." },
-          409
-        );
-      }
-
       const data = structuredClone(current.data);
       const event = data.events.find((e) => e.id === input.eventId);
 
@@ -126,8 +104,8 @@ export async function POST(req: Request) {
         event.announcementStatus !== "direct"
       ) {
         return reply(
-          { error: "This event is not waiting for announcement." },
-          409
+          { error: "This result is not waiting for announcement." },
+          400
         );
       }
 
@@ -143,17 +121,19 @@ export async function POST(req: Request) {
       event.results = structuredClone(event.announcementResults);
       event.announcementStatus = "announced";
 
-      const revision = await storeFestival(data, input.revision);
+      stateSchema.parse(data);
+
+      const revision = await storeFestival(data, current.revision);
 
       return reply({
-        data,
+        data: { events: data.events.filter((e) => e.id === event.id) },
         revision,
         updatedAt: new Date().toISOString(),
       });
     }
 
-    // ALL OTHER CHANGES REQUIRE MAIN ADMIN ACCESS.
-    if (!adminUser) {
+    // Main admin permissions continue below.
+    if (!(await isAdmin())) {
       return reply({ error: "Admin access required" }, 403);
     }
 
@@ -189,9 +169,7 @@ export async function POST(req: Request) {
       );
 
       if (
-        candidates.some((p) =>
-          removedTeamIds.includes(p.teamId || "")
-        )
+        candidates.some((p) => removedTeamIds.includes(p.teamId || ""))
       ) {
         return reply(
           {
@@ -248,13 +226,13 @@ export async function POST(req: Request) {
       event.announcementStatus =
         prev?.announcementStatus ?? (prev?.published ? "announced" : "draft");
 
-      event.announcementResults = (
-        prev?.announcementResults ?? []
-      ).map((r) => {
-        const oldTeam = current.data.teams.find((t) => t.name === r.team);
-        const renamed = data.teams.find((t) => t.id === oldTeam?.id);
-        return { ...r, team: renamed?.name ?? r.team };
-      });
+      event.announcementResults = (prev?.announcementResults ?? []).map(
+        (r) => {
+          const oldTeam = current.data.teams.find((t) => t.name === r.team);
+          const renamed = data.teams.find((t) => t.id === oldTeam?.id);
+          return { ...r, team: renamed?.name ?? r.team };
+        }
+      );
 
       if (event.id === input.eventId && action === "queue") {
         if (!event.results.length) {
@@ -311,7 +289,10 @@ export async function POST(req: Request) {
       if (event.id === input.eventId && action === "publish") {
         if (!event.results.length) {
           return reply(
-            { error: "Add at least one result before publishing." },
+            {
+              error:
+                "Add at least one result before publishing.",
+            },
             400
           );
         }
