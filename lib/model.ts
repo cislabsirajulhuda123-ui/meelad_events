@@ -1,185 +1,180 @@
 
-"use client";
+import { z } from "zod";
 
-import { useEffect, useState } from "react";
-
-type ResultItem = {
-  id: string;
-  name: string;
-  team: string;
-  chest: string;
-  rank: number;
-  grade: string;
-  points: number;
+export const zones: Record<string, string> = {
+  HI_ZONE_CAMPUS: "High School",
+  D_ZONE: "Upper Primary",
+  P_ZONE: "Lower Primary",
+  KIDS: "Kids",
+  GENERAL: "General",
 };
 
-type EventItem = {
-  id: string;
-  name: string;
-  zone: string;
-  category: string;
-  resultNumber?: string;
-  published: boolean;
-  announcementStatus: string;
-  announcementResults: ResultItem[];
-};
+export const defaultNavigation = [
+  { label: "Home", href: "/", visible: true },
+  { label: "Schedule", href: "/schedule", visible: true },
+  { label: "Top Scorer", href: "/top-scorer", visible: true },
+  { label: "Leaderboard", href: "/standings", visible: true },
+  { label: "Results", href: "/results", visible: true },
+  { label: "Categories", href: "/#zones", visible: true },
+  { label: "Concept", href: "/concept", visible: true },
+  { label: "Brochure", href: "/brochure", visible: true },
+];
 
-export default function AnnouncementManage() {
-  const [events, setEvents] = useState<EventItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState("");
-  const [message, setMessage] = useState("");
+const navigationItem = z.object({
+  label: z.string().trim().min(1).max(100),
+  href: z
+    .string()
+    .max(2000)
+    .refine(
+      (v) => /^\/(?!\/)/.test(v) || v.startsWith("https://"),
+      "Use a site path or HTTPS URL",
+    ),
+  visible: z.boolean(),
+});
 
-  async function loadEvents() {
-    try {
-      const res = await fetch("/api/festival?admin=1", {
-        cache: "no-store",
-      });
-      const json = await res.json();
+const text = z.string().trim().max(200);
 
-      if (!res.ok) {
-        throw new Error(json.error || "Could not load announcements");
-      }
+const row = z.object({
+  id: text.min(1),
+  name: text.min(1),
+  team: text.min(1),
+  chest: text.max(40),
+  rank: z.number().int().min(0).max(1000),
+  grade: z.enum(["", "A", "B", "C"]),
+  points: z.number().min(0).max(10000),
+});
 
-      setEvents(
-        (json.data.events || []).filter(
-          (e: EventItem) =>
-            e.announcementStatus === "pending" ||
-            (e.announcementStatus === "direct" && e.published)
-        )
-      );
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Loading failed"
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
+const event = z.object({
+  id: text.min(1),
+  name: text.min(1),
+  category: z.enum(["Stage", "Off-Stage"]),
+  zone: z.string().trim().min(1).max(100),
+  venue: text,
+  resultNumber: z.string().trim().max(30).default(""),
+  scheduleAt: z.string().max(40).default(""),
+  scheduleStatus: z
+    .enum(["UPCOMING", "REGISTRATION", "LIVE", "ENDED"])
+    .default("UPCOMING"),
+  pinnedTopScorerId: z.string().max(200).default(""),
+  type: z.preprocess(
+    (v) => (v === "Group" ? "Group 2" : v),
+    z.enum(["Individual", "Group 2", "Group 3", "Group 4", "Group 5"]),
+  ),
+  published: z.boolean(),
+  participationOpen: z.boolean().default(false),
+  announcementStatus: z
+    .enum(["draft", "pending", "announced", "direct"])
+    .default("draft"),
+  announcementResults: z.array(row).max(2000).default([]),
+  results: z.array(row).max(2000),
+  publishedResults: z.array(row).max(2000),
+});
 
-  useEffect(() => {
-    void loadEvents();
-  }, []);
+export const stateSchema = z
+  .object({
+    registrationOpen: z.boolean().default(true),
+    stageRegistrationOpen: z.boolean().default(true),
+    offStageRegistrationOpen: z.boolean().default(true),
+    navigation: z.array(navigationItem).max(20).default(defaultNavigation),
+    content: z
+      .record(z.string().max(10000))
+      .default({})
+      .refine(
+        (d) =>
+          Object.entries(d).every(
+            ([k, v]) =>
+              !k.startsWith("image:") ||
+              !v ||
+              v.startsWith("https://") ||
+              /^\/[a-zA-Z0-9_./-]+$/.test(v),
+          ),
+        "Image links must use HTTPS",
+      ),
+    categoryLabels: z.record(z.string().trim().min(1).max(100)).default({}),
+    settings: z.object({
+      topScorerEnabled: z.boolean().default(true),
+      resultControllerEnabled: z.boolean().default(false),
+      invigilatorEnabled: z.boolean().default(false),
+      mainInvigilatorEnabled: z.boolean().default(false),
+      leaderboardGap: z.number().int().min(1).max(20).default(5),
+      name: text.min(1),
+      subtitle: text.min(1),
+      theme: text.min(1),
+      venue: text,
+      email: z.string().max(200).email().or(z.literal("")),
+      brochureUrl: z
+        .string()
+        .max(2000)
+        .refine((s) => !s || s.startsWith("https://"), "Use an HTTPS link"),
+      galleryUrls: z
+        .string()
+        .max(20000)
+        .default("")
+        .refine(
+          (s) =>
+            s
+              .split(/\n/)
+              .every(
+                (x) =>
+                  !x.trim() ||
+                  x.trim().startsWith("https://") ||
+                  /^\/gallery-[1-4]\.webp$/.test(x.trim()),
+              ),
+          "Use HTTPS image URLs",
+        ),
+      sourceNote: z.string().max(1000),
+    }),
+    teams: z
+      .array(
+        z.object({ id: text.min(1), name: text.min(1), code: text.max(20) }),
+      )
+      .max(100),
+    events: z.array(event).max(500),
+  })
+  .superRefine((d, c) => {
+    for (const a of [d.teams, d.events])
+      if (new Set(a.map((x) => x.id)).size !== a.length)
+        c.addIssue({ code: "custom", message: "Duplicate identifiers" });
 
-  async function markAnnounced(eventId: string) {
-    if (busy) return;
+    const names = new Set(d.teams.map((t) => t.name));
 
-    setBusy(eventId);
-    setMessage("");
+    if (names.size !== d.teams.length)
+      c.addIssue({ code: "custom", message: "Team names must be unique" });
 
-    try {
-      const res = await fetch("/api/festival", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          action: "announce",
-          eventId,
-        }),
-      });
+    for (const e of d.events)
+      for (const r of [...e.results, ...e.publishedResults])
+        if (!names.has(r.team))
+          c.addIssue({
+            code: "custom",
+            message: "Result refers to missing team",
+          });
+  });
 
-      const json = await res.json();
+export type Festival = z.infer<typeof stateSchema>;
+export type Event = Festival["events"][number];
+export type Result = Event["results"][number];
 
-      if (!res.ok) {
-        throw new Error(json.error || "Could not announce result");
-      }
-
-      setMessage("Result successfully announced!");
-      await loadEvents();
-    } catch (error) {
-      setMessage(
-        error instanceof Error ? error.message : "Something went wrong"
-      );
-    } finally {
-      setBusy("");
-    }
-  }
-
-  return (
-    <main className="container page">
-      <section className="card">
-        <h1>Announcements Portal</h1>
-        <p>Review competition results before announcing them.</p>
-
-        {message && <p>{message}</p>}
-
-        {loading ? (
-          <p>Loading announcements...</p>
-        ) : events.length === 0 ? (
-          <p>No results are waiting for announcement.</p>
-        ) : (
-          <div>
-            {events.map((event) => (
-              <section className="card" key={event.id}>
-                <h2>{event.name}</h2>
-
-                <p>
-                  Category: {event.zone}
-                </p>
-                <p>
-                  Type: {event.category}
-                </p>
-                {event.resultNumber && (
-                  <p>Result Number: {event.resultNumber}</p>
-                )}
-
-                <p>
-                  Status:{" "}
-                  {event.announcementStatus === "pending"
-                    ? "Waiting for announcement"
-                    : "Directly published"}
-                </p>
-
-                <h3>Result Details</h3>
-
-                {event.announcementResults.length === 0 ? (
-                  <p>No result details available.</p>
-                ) : (
-                  <div className="table-box">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Rank</th>
-                          <th>Participant</th>
-                          <th>Team</th>
-                          <th>Chest No.</th>
-                          <th>Grade</th>
-                          <th>Points</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {[...event.announcementResults]
-                          .sort((a, b) => a.rank - b.rank)
-                          .map((result) => (
-                            <tr key={result.id}>
-                              <td>{result.rank || "-"}</td>
-                              <td>{result.name}</td>
-                              <td>{result.team}</td>
-                              <td>{result.chest || "-"}</td>
-                              <td>{result.grade || "-"}</td>
-                              <td>{result.points}</td>
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                <button
-                  className="btn small"
-                  disabled={busy !== ""}
-                  onClick={() => markAnnounced(event.id)}
-                >
-                  {busy === event.id
-                    ? "Please wait..."
-                    : "Mark Announced"}
-                </button>
-              </section>
-            ))}
-          </div>
-        )}
-      </section>
-    </main>
-  );
+export function standings(data: Festival, zone = "OVERALL") {
+  return data.teams
+    .map((t) => ({
+      ...t,
+      points: data.events
+        .filter((e) => e.published && (zone === "OVERALL" || e.zone === zone))
+        .reduce(
+          (sum, e) =>
+            sum +
+            (e.type !== "Individual"
+              ? Math.max(
+                  0,
+                  ...e.publishedResults
+                    .filter((r) => r.team === t.name)
+                    .map((r) => r.points),
+                )
+              : e.publishedResults
+                  .filter((r) => r.team === t.name)
+                  .reduce((n, r) => n + r.points, 0)),
+          0,
+        ),
+    }))
+    .sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
 }
