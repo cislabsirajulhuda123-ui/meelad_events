@@ -1,17 +1,305 @@
+
 "use client";
-import {useEffect,useRef,useState} from "react";
-type E={id:string;name:string;zone:string;participationOpen:boolean;attendance:number};
-type Detector={detect:(source:HTMLVideoElement)=>Promise<{rawValue:string}[]>};
-type DetectorWindow=Window&{BarcodeDetector?:new(options:{formats:string[]})=>Detector};
-export default function Invigilator(){
- const[events,setEvents]=useState<E[]>([]),[eventId,setEventId]=useState(""),[chest,setChest]=useState(""),[person,setPerson]=useState(""),[err,setErr]=useState(""),[msg,setMsg]=useState(""),[scanning,setScanning]=useState(false);
- const video=useRef<HTMLVideoElement>(null),stream=useRef<MediaStream|null>(null),frame=useRef<number>(0);
- async function load(){const r=await fetch("/api/attendance",{cache:"no-store"}),j=await r.json();if(!r.ok)throw Error(j.error);setEvents(j.events);setEventId(old=>old||j.events.find((e:E)=>e.participationOpen)?.id||"");}
- useEffect(()=>{load().catch(e=>setErr(e.message));return()=>stopCamera()},[]);
- function stopCamera(){setScanning(false);if(frame.current)cancelAnimationFrame(frame.current);stream.current?.getTracks().forEach(t=>t.stop());stream.current=null;}
- async function startCamera(){setErr("");const DetectorClass=(window as DetectorWindow).BarcodeDetector;if(!DetectorClass){setErr("QR scanning is not supported in this browser. Please enter the chest number manually.");return;}try{const media=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});stream.current=media;if(video.current){video.current.srcObject=media;await video.current.play();}setScanning(true);const detector=new DetectorClass({formats:["qr_code"]});const scan=async()=>{if(!video.current||!stream.current)return;try{const codes=await detector.detect(video.current);const raw=codes[0]?.rawValue;if(raw){let found=raw;if(raw.startsWith("NOORUN|")){found=raw.split("|")[2]||"";}else if(raw.startsWith("http")){setErr("This QR code is not a Noorun candidate code.");stopCamera();return;}setChest(found.toUpperCase());stopCamera();return;}}catch{}frame.current=requestAnimationFrame(scan)};frame.current=requestAnimationFrame(scan);}catch(e){setErr((e as Error).message||"Could not open camera. Check camera permission.");stopCamera();}}
- async function mark(e:React.FormEvent){e.preventDefault();setErr("");setMsg("");setPerson("");const r=await fetch("/api/attendance",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({eventId,chest})}),j=await r.json();if(!r.ok){setErr(j.error);return}setPerson(j.participant?`${j.participant.name} · ${j.participant.className||"Class not specified"} · ${j.participant.chest}`:"");setMsg(j.message);setChest("");}
- const chosen=events.find(e=>e.id===eventId);
- return <main className="container page"><div className="split"><h1>Invigilator</h1><form action="/api/admin/logout" method="post"><button className="btn outline">Sign out</button></form></div><p>Scan the candidate QR code or enter the chest number. Only registered candidates for the selected competition can be marked.</p>{err&&<p className="error" role="alert">{err}</p>}{msg&&<p className="success" role="status">{msg}</p>}{person&&<section className="card"><h2>Candidate verified</h2><p>{person}</p></section>}
- <form className="card" onSubmit={mark}><label>Competition<select required value={eventId} onChange={e=>setEventId(e.target.value)}>{events.map(e=><option key={e.id} value={e.id} disabled={!e.participationOpen}>{e.name} · {e.participationOpen?"Open":"Closed"}</option>)}</select></label><label>Chest number<input required autoCapitalize="characters" value={chest} onChange={e=>setChest(e.target.value.toUpperCase())} placeholder="A0001"/></label><div className="button-row"><button className="btn" disabled={!chosen?.participationOpen}>Mark participation</button><button type="button" className="btn outline" disabled={!chosen?.participationOpen||scanning} onClick={startCamera}>Scan QR with camera</button>{scanning&&<button type="button" className="btn outline" onClick={stopCamera}>Stop camera</button>}</div><video ref={video} playsInline muted style={{display:scanning?"block":"none",width:"100%",maxWidth:420,marginTop:16,borderRadius:12}}/></form><button className="btn outline" onClick={()=>load().catch(e=>setErr(e.message))}>Refresh competitions</button></main>;
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+type Candidate = {
+  id: string;
+  name: string;
+  chest: string;
+  className: string;
+  team: string;
+  attended: boolean;
+};
+
+type EventItem = {
+  id: string;
+  name: string;
+  zone: string;
+  category: string;
+  participationOpen: boolean;
+  candidates: Candidate[];
+};
+
+export default function Invigilator() {
+  const [events, setEvents] = useState<EventItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [search, setSearch] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const loadEvents = useCallback(async () => {
+    setError("");
+
+    try {
+      const response = await fetch("/api/attendance", {
+        cache: "no-store",
+      });
+
+      const json = await response.json();
+
+      if (!response.ok) {
+        throw new Error(json.error || "Could not load candidates");
+      }
+
+      setEvents(json.events || []);
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Could not load candidates"
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadEvents();
+  }, [loadEvents]);
+
+  const visibleEvents = useMemo(() => {
+    const term = search.trim().toLowerCase();
+
+    if (!term) return events;
+
+    return events.map((event) => ({
+      ...event,
+      candidates: event.candidates.filter((candidate) =>
+        [
+          candidate.name,
+          candidate.chest,
+          candidate.team,
+          candidate.className,
+          event.name,
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(term)
+      ),
+    }));
+  }, [events, search]);
+
+  async function changeAttendance(
+    event: EventItem,
+    candidate: Candidate
+  ) {
+    if (busy) return;
+
+    const key = event.id + ":" + candidate.id;
+
+    setBusy(key);
+    setError("");
+    setMessage("");
+
+    try {
+      const response = await fetch("/api/attendance", {
+        method: candidate.attended ? "DELETE" : "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          eventId: event.id,
+          chest: candidate.chest,
+        }),
+      });
+
+      const json = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          json.error || "Attendance update failed"
+        );
+      }
+
+      setMessage(
+        candidate.attended
+          ? candidate.name + "'s attendance was undone."
+          : candidate.name + "'s attendance was marked."
+      );
+
+      await loadEvents();
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Attendance update failed"
+      );
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <main className="container page">
+      <div className="split">
+        <h1>Invigilator</h1>
+
+        <form action="/api/admin/logout" method="post">
+          <button className="btn outline">
+            Sign out
+          </button>
+        </form>
+      </div>
+
+      <p>
+        All competitions and their registered candidates are
+        listed below. You can mark or undo attendance while
+        participation is open.
+      </p>
+
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {message && (
+        <p className="success" role="status">
+          {message}
+        </p>
+      )}
+
+      <section className="card">
+        <label>
+          Search candidate, chest number, team or competition
+
+          <input
+            value={search}
+            onChange={(event) =>
+              setSearch(event.target.value)
+            }
+            placeholder="Search..."
+          />
+        </label>
+
+        <div className="button-row">
+          <button
+            className="btn outline"
+            type="button"
+            onClick={() => void loadEvents()}
+          >
+            Refresh list
+          </button>
+        </div>
+      </section>
+
+      {loading ? (
+        <section className="card">
+          <p>Loading competitions and candidates...</p>
+        </section>
+      ) : visibleEvents.length === 0 ? (
+        <section className="card">
+          <p>No competitions found.</p>
+        </section>
+      ) : (
+        visibleEvents.map((event) => {
+          const attendedCount = event.candidates.filter(
+            (candidate) => candidate.attended
+          ).length;
+
+          return (
+            <section className="card" key={event.id}>
+              <div className="split">
+                <div>
+                  <h2>{event.name}</h2>
+                  <p>
+                    {event.zone} · {event.category}
+                  </p>
+                </div>
+
+                <span
+                  className={
+                    event.participationOpen
+                      ? "badge success"
+                      : "badge"
+                  }
+                >
+                  {event.participationOpen
+                    ? "Participation Open"
+                    : "Closed"}
+                </span>
+              </div>
+
+              <p>
+                Candidates: {event.candidates.length}
+                {" · "}
+                Attendance: {attendedCount}/
+                {event.candidates.length}
+              </p>
+
+              {event.candidates.length === 0 ? (
+                <p>
+                  No registered candidates for this competition.
+                </p>
+              ) : (
+                <div className="table-box">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Candidate</th>
+                        <th>Chest No.</th>
+                        <th>Class</th>
+                        <th>Team</th>
+                        <th>Attendance</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+
+                    <tbody>
+                      {event.candidates.map((candidate) => {
+                        const key =
+                          event.id + ":" + candidate.id;
+
+                        return (
+                          <tr key={candidate.id}>
+                            <td>{candidate.name}</td>
+                            <td>{candidate.chest || "-"}</td>
+                            <td>
+                              {candidate.className || "-"}
+                            </td>
+                            <td>{candidate.team}</td>
+                            <td>
+                              {candidate.attended
+                                ? "Present"
+                                : "Not marked"}
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className={
+                                  candidate.attended
+                                    ? "btn outline small"
+                                    : "btn small"
+                                }
+                                disabled={
+                                  !event.participationOpen ||
+                                  busy !== ""
+                                }
+                                onClick={() =>
+                                  void changeAttendance(
+                                    event,
+                                    candidate
+                                  )
+                                }
+                              >
+                                {busy === key
+                                  ? "Please wait..."
+                                  : candidate.attended
+                                    ? "Undo"
+                                    : "Mark Present"}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          );
+        })
+      )}
+    </main>
+  );
 }
