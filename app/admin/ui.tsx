@@ -402,6 +402,7 @@ export default function Admin({
               <TabsTrigger value="content">All public pages</TabsTrigger>
               <TabsTrigger value="participants">Participants</TabsTrigger>
               <TabsTrigger value="announcements">Announcements</TabsTrigger>
+              <TabsTrigger value="attendance">Attendance Report</TabsTrigger>
             </TabsList>
 
             <TabsContent value="events">
