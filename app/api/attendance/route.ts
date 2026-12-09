@@ -141,7 +141,7 @@ export async function POST(req: Request) {
       return reply({ error: "Invalid request" }, 403);
     }
 
-    if (await portalRole() !== "invigilator") {
+    if ((await portalRole()) !== "invigilator") {
       return reply({ error: "Invigilator sign-in required" }, 403);
     }
 
@@ -153,7 +153,7 @@ export async function POST(req: Request) {
 
     const body = (await req.json()) as {
       eventId?: string;
-      chest?: string;
+      chest?: string | number;
     };
 
     const event = data.events.find((e) => e.id === body.eventId);
@@ -165,9 +165,10 @@ export async function POST(req: Request) {
       );
     }
 
-    const chest = String(body.chest || "").trim().toUpperCase();
+    const chest = String(body.chest ?? "").trim().toUpperCase();
 
-    if (!/^[A-Z][A-Z0-9]{3,15}$/.test(chest)) {
+    // Accept numeric and alphanumeric chest numbers.
+    if (!/^[A-Z0-9]{4,16}$/.test(chest)) {
       return reply({ error: "Enter a valid chest number" }, 400);
     }
 
@@ -240,7 +241,7 @@ export async function DELETE(req: Request) {
       return reply({ error: "Invalid request" }, 403);
     }
 
-    if (await portalRole() !== "invigilator") {
+    if ((await portalRole()) !== "invigilator") {
       return reply({ error: "Invigilator sign-in required" }, 403);
     }
 
@@ -252,7 +253,7 @@ export async function DELETE(req: Request) {
 
     const body = (await req.json()) as {
       eventId?: string;
-      chest?: string;
+      chest?: string | number;
     };
 
     const event = data.events.find((e) => e.id === body.eventId);
@@ -264,7 +265,7 @@ export async function DELETE(req: Request) {
       );
     }
 
-    const chest = String(body.chest || "").trim().toUpperCase();
+    const chest = String(body.chest ?? "").trim().toUpperCase();
 
     const candidate = await db()
       .prepare("SELECT id FROM registrations WHERE chest = ?")
@@ -284,7 +285,7 @@ export async function DELETE(req: Request) {
 
     return reply({
       ok: true,
-     removed: Number(result.rowsAffected ?? 0) > 0,
+      removed: Number(result.rowsAffected ?? 0) > 0,
       message: "Attendance undone successfully.",
     });
   } catch {
