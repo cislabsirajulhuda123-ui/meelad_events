@@ -284,7 +284,20 @@ export async function DELETE(req: Request) {
 
     return reply({
       ok: true,
-      removed: result.meta.changes > 0,
+    
+const result = await db()
+  .prepare(
+    "DELETE FROM event_attendance WHERE event_id = ? AND registration_id = ?"
+  )
+  .bind(event.id, candidate.id)
+  .run();
+
+return reply({
+  ok: true,
+  removed: Number(result.rowsAffected ?? 0) > 0,
+  message: "Attendance undone successfully.",
+});
+
       message: "Attendance undone successfully.",
     });
   } catch {
